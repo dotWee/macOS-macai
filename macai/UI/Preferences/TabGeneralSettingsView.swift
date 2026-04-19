@@ -30,6 +30,7 @@ struct TabGeneralSettingsView: View {
     @AppStorage("preferredColorScheme") private var preferredColorSchemeRaw: Int = 0
     @AppStorage("codeFont") private var codeFont: String = AppConstants.firaCode
     @AppStorage("showAssistantNameInSidebar") private var showAssistantNameInSidebar: Bool = true
+    @AppStorage("sidebarChatGroupingMode") private var sidebarChatGroupingModeRaw: String = SidebarChatGroupingMode.timestamp.rawValue
     @AppStorage(PersistenceController.iCloudSyncEnabledKey) private var iCloudSyncEnabled: Bool = false
     @AppStorage(SettingsIndicatorKeys.generalSeen) private var generalSettingsSeen: Bool = false
     @Environment(\.colorScheme) private var systemColorScheme
@@ -207,6 +208,24 @@ struct TabGeneralSettingsView: View {
                             Toggle("Show assistant name", isOn: $showAssistantNameInSidebar)
                                 .toggleStyle(.switch)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        Divider()
+
+                        GridRow {
+                            HStack {
+                                Text("Sort chats by")
+                                Spacer()
+                            }
+                            .frame(width: 120)
+                            .gridCellAnchor(.top)
+
+                            Picker("Sort chats by", selection: $sidebarChatGroupingModeRaw) {
+                                Text("Timestamp").tag(SidebarChatGroupingMode.timestamp.rawValue)
+                                Text("AI Assistant").tag(SidebarChatGroupingMode.assistant.rawValue)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     .padding(8)

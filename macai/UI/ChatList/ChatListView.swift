@@ -15,6 +15,7 @@ struct ChatListView: View {
     @State private var previousOffset: CGFloat = 0
     @State private var debouncedSearchText: String = ""
     @State private var debounceTimer: Timer?
+    @AppStorage("sidebarChatGroupingMode") private var sidebarChatGroupingModeRaw: String = SidebarChatGroupingMode.timestamp.rawValue
 
     @FetchRequest(
         entity: ChatEntity.entity(),
@@ -28,6 +29,10 @@ struct ChatListView: View {
 
     @Binding var selectedChat: ChatEntity?
     @Binding var searchText: String
+
+    private var sidebarChatGroupingMode: SidebarChatGroupingMode {
+        SidebarChatGroupingMode(rawValue: sidebarChatGroupingModeRaw) ?? .timestamp
+    }
 
     private var filteredChats: [ChatEntity] {
         if debouncedSearchText.isEmpty {
@@ -61,27 +66,51 @@ struct ChatListView: View {
                 let count = (try? context.count(for: fetchRequest)) ?? 0
                 return count > 0
             }.sorted { first, second in
-                if first.isPinned != second.isPinned {
-                    return first.isPinned && !second.isPinned
-                }
-                return first.updatedDate > second.updatedDate
+                max(first.updatedDate, first.createdDate) > max(second.updatedDate, second.createdDate)
             }
         }
+    }
+
+    private var groupedSections: [SidebarGroupingSection] {
+        let items = filteredChats.map { chat in
+            SidebarGroupingItem(
+                id: chat.id,
+                personaName: chat.persona?.name,
+                createdDate: chat.createdDate,
+                updatedDate: chat.updatedDate
+            )
+        }
+
+        return SidebarChatGrouping.group(items: items, mode: sidebarChatGroupingMode)
+    }
+
+    private var chatByID: [UUID: ChatEntity] {
+        Dictionary(uniqueKeysWithValues: filteredChats.map { ($0.id, $0) })
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(filteredChats, id: \.objectID) { chat in
-                        ChatListRow(
-                            chat: chat,
-                            showsAttentionIndicator: attentionStore.contains(chat.id),
-                            selectedChat: $selectedChat,
-                            viewContext: viewContext,
-                            searchText: debouncedSearchText
-                        )
-                        .id(chat.objectID)
+                    ForEach(groupedSections) { section in
+                        Text(section.title)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 4)
+
+                        ForEach(section.chatIDs, id: \.self) { chatID in
+                            if let chat = chatByID[chatID] {
+                                ChatListRow(
+                                    chat: chat,
+                                    showsAttentionIndicator: attentionStore.contains(chat.id),
+                                    selectedChat: $selectedChat,
+                                    viewContext: viewContext,
+                                    searchText: debouncedSearchText
+                                )
+                                .id(chat.objectID)
+                            }
+                        }
                     }
                 }
                 .padding(12)
@@ -99,6 +128,135 @@ struct ChatListView: View {
         }
         .onDisappear {
             debounceTimer?.invalidate()
+        }
+    }
+}
+
+enum SidebarChatGroupingMode: String, CaseIterable, Identifiable {
+    case assistant
+    case timestamp
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .assistant:
+            return "AI Assistant"
+        case .timestamp:
+            return "Timestamp"
+        }
+    }
+}
+
+struct SidebarGroupingItem: Equatable {
+    let id: UUID
+    let personaName: String?
+    let createdDate: Date
+    let updatedDate: Date
+
+    var activityDate: Date {
+        max(createdDate, updatedDate)
+    }
+}
+
+struct SidebarGroupingSection: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let chatIDs: [UUID]
+}
+
+enum SidebarChatGrouping {
+    private enum TimeBucket: CaseIterable {
+        case today
+        case last7Days
+        case last30Days
+        case older
+
+        var title: String {
+            switch self {
+            case .today:
+                return "Today"
+            case .last7Days:
+                return "Last 7 Days"
+            case .last30Days:
+                return "Last 30 Days"
+            case .older:
+                return "Older"
+            }
+        }
+    }
+
+    static func group(
+        items: [SidebarGroupingItem],
+        mode: SidebarChatGroupingMode,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [SidebarGroupingSection] {
+        switch mode {
+        case .assistant:
+            return groupByAssistant(items: items)
+        case .timestamp:
+            return groupByTimestamp(items: items, now: now, calendar: calendar)
+        }
+    }
+
+    private static func groupByAssistant(items: [SidebarGroupingItem]) -> [SidebarGroupingSection] {
+        let grouped = Dictionary(grouping: items) { item in
+            let trimmedName = item.personaName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmedName.isEmpty ? "No assistant selected" : trimmedName
+        }
+
+        return grouped
+            .map { groupName, groupItems in
+                SidebarGroupingSection(
+                    id: "assistant:\(groupName)",
+                    title: groupName,
+                    chatIDs: groupItems
+                        .sorted { lhs, rhs in
+                            lhs.activityDate > rhs.activityDate
+                        }
+                        .map(\.id)
+                )
+            }
+            .sorted { lhs, rhs in
+                lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+    }
+
+    private static func groupByTimestamp(
+        items: [SidebarGroupingItem],
+        now: Date,
+        calendar: Calendar
+    ) -> [SidebarGroupingSection] {
+        let sevenDaysAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
+        let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: now) ?? now
+
+        let grouped = Dictionary(grouping: items) { item in
+            if calendar.isDate(item.activityDate, inSameDayAs: now) {
+                return TimeBucket.today
+            }
+            if item.activityDate >= sevenDaysAgo {
+                return TimeBucket.last7Days
+            }
+            if item.activityDate >= thirtyDaysAgo {
+                return TimeBucket.last30Days
+            }
+            return TimeBucket.older
+        }
+
+        return TimeBucket.allCases.compactMap { bucket in
+            guard let bucketItems = grouped[bucket], !bucketItems.isEmpty else {
+                return nil
+            }
+            return SidebarGroupingSection(
+                id: "timestamp:\(bucket.title)",
+                title: bucket.title,
+                chatIDs: bucketItems
+                    .sorted { lhs, rhs in
+                        lhs.activityDate > rhs.activityDate
+                    }
+                    .map(\.id)
+            )
         }
     }
 }
